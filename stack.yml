@@ -1,0 +1,31 @@
+# https://app.cadler.de as a Docker stack, started by .github/workflows/web.yml. No published ports: the reverse
+# proxy (Traefik) does TLS and leads the domain here over the external network "proxy".
+services:
+  web:
+    image: ${IMAGE}
+    environment:
+      TZ: Europe/Berlin
+    networks:
+      - proxy
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+      resources:
+        limits:
+          memory: 64M
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.cadler-app.rule: Host(`app.cadler.de`)
+        traefik.http.routers.cadler-app.entrypoints: websecure
+        traefik.http.routers.cadler-app.tls.certresolver: le
+        traefik.http.services.cadler-app.loadbalancer.server.port: "80"
+
+networks:
+  proxy:
+    external: true

@@ -1,0 +1,171 @@
+# Builds cadler for the browser and puts it online at https://app.cadler.de.
+#
+# Runs by itself when cadler.json changes on main: a release of abstractFlo/cadler writes its version there
+# (.github/workflows/web.yml in that repository). By hand (Actions -> Web -> Run workflow) it builds the same version
+# again, after a change of nginx.conf or stack.yml; on another branch than main it only builds and checks.
+#
+# If only the deploy fails: "Re-run failed jobs" repeats it without building.
+#
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   CADLER_READ_KEY   private half of the deploy key that may read abstractFlo/cadler
+#   SSH_DEPLOY_KEY    private deploy key for the server, the whole file    \
+#   SSH_KNOWN_HOSTS   the server's host key (ssh-keyscan <server>)          > the same as in cadler-website
+#   DEPLOY_HOST       ssh://<user>@<server>                                /
+name: Web
+
+on:
+  push:
+    branches: [main]
+    paths: [cadler.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/abstractflo/cadler-web:${{ github.sha }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.built.outputs.version }}
+    steps:
+      - name: Everything the deploy needs is set
+        if: github.ref == 'refs/heads/main'
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          missing=""
+          for name in SSH_DEPLOY_KEY SSH_KNOWN_HOSTS DEPLOY_HOST; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          [ -z "$missing" ] || { echo "::error::Not set:$missing"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which version
+        id: wanted
+        run: |
+          [ -f cadler.json ] || { echo "::error::No cadler.json yet, the first release of cadler writes it"; exit 1; }
+          jq -r '"cadler=\(.cadler)", "smlib=\(."smlib-rs")"' cadler.json | tee -a "$GITHUB_OUTPUT"
+      # Beside each other, as cadler's kernel looks for ../../smlib-rs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: abstractFlo/cadler
+          ref: ${{ steps.wanted.outputs.cadler }}
+          ssh-key: ${{ secrets.CADLER_READ_KEY }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: abstractFlo/smlib-rs
+          ref: ${{ steps.wanted.outputs.smlib }}
+          path: smlib-rs
+          persist-credentials: false
+      - name: The tools that this version of cadler wants
+        id: tools
+        run: grep '^emscripten=' app/checks/emscripten.sh | tee -a "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: app/.node-version
+      - uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984
+        with:
+          version: ${{ steps.tools.outputs.emscripten }}
+      - name: Build
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: It is the version that was asked for
+        id: built
+        env:
+          WANTED: ${{ steps.wanted.outputs.cadler }}
+        run: |
+          number=$(jq -r .version app/package.json)
+          case "$WANTED" in
+            v*) [ "$WANTED" = "v$number" ] || { echo "::error::The release is $WANTED, but package.json of cadler says $number"; exit 1; } ;;
+          esac
+          # As the splash screen shows it; the deploy looks for the same line online
+          version="cadler $number ($(git -C app rev-parse --short HEAD))"
+          grep -qF "$version" app/dist/index.html || { echo "::error::\"$version\" is not in the built page"; exit 1; }
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+      - name: Pack it
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE" .
+      - name: It answers, starts and builds a part
+        run: |
+          docker run --rm --detach --publish 8080:80 "$IMAGE"
+          curl -sS -o /dev/null --retry 20 --retry-delay 1 --retry-all-errors http://localhost:8080/
+          sh check-server.sh http://localhost:8080
+          (cd app && pnpm exec playwright-core install --with-deps chromium-headless-shell)
+          node check-app.ts http://localhost:8080/
+      - name: Keep the image
+        if: github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    env:
+      # The server's Docker over SSH, so that it needs no open Docker port
+      DOCKER_HOST: ${{ secrets.DEPLOY_HOST }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The way to the server
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          # OpenSSH wants Unix line ends and one at the end of the key
+          printf '%s\n' "$SSH_DEPLOY_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+      - name: Start it on the server
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Waits until the new version runs: the token that the server pulls with ends with this job
+          docker stack deploy --compose-file stack.yml --with-registry-auth --prune --detach=false cadler-web
+      - name: It is online
+        run: |
+          # At the very first time the certificate takes a moment
+          for attempt in $(seq 24); do
+            if curl -fsS --max-time 10 https://app.cadler.de/ | grep -qF "$VERSION"; then
+              echo "$VERSION runs at https://app.cadler.de" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::https://app.cadler.de does not show $VERSION. Does the domain lead to the server?"
+          exit 1
