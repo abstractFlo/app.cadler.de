@@ -10,7 +10,7 @@
 #   CADLER_READ_KEY   private half of the deploy key that may read abstractFlo/cadler
 #   SSH_DEPLOY_KEY    private deploy key for the server, the whole file    \
 #   SSH_KNOWN_HOSTS   the server's host key (ssh-keyscan <server>)          > the same as in cadler-website
-#   DEPLOY_HOST       ssh://<user>@<server>                                /
+#   DEPLOY_HOST       <user>@<server>, with ssh:// before it or not         /
 name: Web
 
 on:
@@ -133,8 +133,6 @@ jobs:
       contents: read
       packages: read
     env:
-      # The server's Docker over SSH, so that it needs no open Docker port
-      DOCKER_HOST: ${{ secrets.DEPLOY_HOST }}
       VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,12 +142,16 @@ jobs:
         env:
           SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
           umask 077
           mkdir -p ~/.ssh
           # OpenSSH wants Unix line ends and one at the end of the key
           printf '%s\n' "$SSH_DEPLOY_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
           printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          # The server's Docker over SSH, so that it needs no open Docker port. Without ssh:// Docker would look for one
+          server=$(printf '%s' "$DEPLOY_HOST" | tr -d '[:space:]')
+          echo "DOCKER_HOST=ssh://${server#ssh://}" >> "$GITHUB_ENV"
       - name: Start it on the server
         env:
           TOKEN: ${{ github.token }}
