@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/abstractflo/cadler-web:${{ github.sha }}
+  IMAGE: ghcr.io/abstractflo/app.cadler.de:${{ github.sha }}
 
 jobs:
   build:
@@ -156,7 +156,7 @@ jobs:
         run: |
           printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           # Waits until the new version runs: the token that the server pulls with ends with this job
-          docker stack deploy --compose-file stack.yml --with-registry-auth --prune --detach=false cadler-web
+          docker stack deploy --compose-file stack.yml --with-registry-auth --prune --detach=false cadler-app
       - name: It is online
         run: |
           # At the very first time the certificate takes a moment

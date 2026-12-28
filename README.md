@@ -1,4 +1,4 @@
-# cadler-web
+# app.cadler.de
 
 Builds [cadler](https://github.com/abstractFlo/cadler) for the browser and puts it online at
 https://app.cadler.de. There is no code of cadler here, only the way from a release to the server.
