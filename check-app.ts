@@ -1,10 +1,9 @@
-// Opens the finished app in Chromium as a first visitor does and has it build one of its examples: the page, the
-// kernel and the 3D view work together. Uses cadler's own helpers from app/, the checkout that was built.
+// Opens the finished app in Chromium as a first visitor does and builds a block by its buttons: the page, the kernel
+// and the 3D view work together. Uses cadler's own helpers from app/, the checkout that was built.
 //
 //   node check-app.ts http://localhost:8080
-import { findBrowserProgram, launchBrowser, skipFirstStart, windowSize } from "./app/checks/app/browser.ts";
-import { findSplashScreen } from "./app/checks/app/controls.ts";
-import { english } from "./app/src/adapters/interface/texts/english.ts";
+import { findBrowserProgram, launchBrowser, windowSize } from "./app/checks/app/browser.ts";
+import { buildBlock } from "./app/checks/app/controls.ts";
 
 const address = process.argv[2];
 if (!address) throw new Error("which address?");
@@ -22,14 +21,10 @@ page.on("response", (response) => {
 });
 
 try {
-  await page.goto(address);
-  await findSplashScreen(page).waitFor({ state: "detached" });
-  await skipFirstStart(page);
-  const example = Object.values(english.start.example)[0];
-  await page.locator("[data-start-screen]").getByRole("button", { name: example }).click();
+  await buildBlock(page, { address });
   // only there once the kernel has built a body
   await page.getByRole("region", { name: "Size of the part" }).waitFor({ state: "attached" });
-  console.log(`ok    cadler starts and builds "${example}"`);
+  console.log(`ok    cadler starts and builds a block`);
 } catch (error) {
   problems.push(String(error));
 }
